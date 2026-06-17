@@ -7,6 +7,7 @@ let currentInterval = "1s";
 // --- Chart setup ---
 const chartEl = document.getElementById("chart");
 const chart = LightweightCharts.createChart(chartEl, {
+  autoSize: true,
   layout: { background: { color: "#131722" }, textColor: "#d1d4dc" },
   grid: { vertLines: { color: "#1e222d" }, horzLines: { color: "#1e222d" } },
   timeScale: { timeVisible: true, secondsVisible: true },
