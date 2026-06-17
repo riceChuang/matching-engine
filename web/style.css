@@ -1,0 +1,24 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #131722; color: #d1d4dc; }
+header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; background: #1e222d; }
+header h1 { margin: 0; font-size: 20px; }
+#last-price { font-size: 22px; font-weight: bold; }
+.interval-toggle { margin-left: auto; }
+.interval-toggle button { background: #2a2e39; color: #d1d4dc; border: none; padding: 6px 12px; cursor: pointer; }
+.interval-toggle button.active { background: #2962ff; }
+main { display: flex; height: calc(100vh - 50px); }
+#chart-panel { flex: 1; }
+#chart { width: 100%; height: 100%; }
+#side-panel { width: 280px; padding: 12px; background: #1e222d; overflow-y: auto; }
+#orderbook table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#orderbook td { padding: 2px 6px; }
+#asks td:first-child { color: #f23645; }
+#bids td:first-child { color: #089981; }
+#orderbook td:last-child { text-align: right; color: #d1d4dc; }
+.spread-row td { text-align: center; color: #787b86; border-top: 1px solid #2a2e39; border-bottom: 1px solid #2a2e39; }
+#order-form { margin-top: 16px; }
+#order-form .row { margin: 8px 0; }
+#order-form input[type="number"] { width: 100px; background: #2a2e39; color: #d1d4dc; border: 1px solid #363a45; padding: 4px; }
+#order-form button { width: 100%; background: #2962ff; color: #fff; border: none; padding: 8px; cursor: pointer; margin-top: 8px; }
+#order-msg { margin-top: 8px; font-size: 12px; min-height: 16px; }
+h2 { font-size: 14px; margin: 12px 0 6px; }
