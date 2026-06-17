@@ -72,3 +72,30 @@ func TestSnapshotEmptyBeforeAnyTrade(t *testing.T) {
 		t.Fatalf("expected empty snapshot, got %d", len(snap))
 	}
 }
+
+func TestHistoryCapAt300(t *testing.T) {
+	a := NewAggregator(1)
+	// Feed 305 distinct 1-second buckets: timestamps 1*sec .. 305*sec.
+	// After the 305th trade, 304 candles have closed; the ring keeps the
+	// newest 300 closed candles, so buckets 1..4 are dropped (oldest first).
+	for i := int64(1); i <= 305; i++ {
+		a.Add(i*sec, 10000, 10)
+	}
+	snap := a.Snapshot()
+	// 300 closed (buckets 5..304) + 1 in-progress (bucket 305) = 301
+	if len(snap) != 301 {
+		t.Fatalf("expected 301 candles (300 closed + current), got %d", len(snap))
+	}
+	if snap[0].Time != 5 {
+		t.Fatalf("expected oldest retained candle Time==5 (buckets 1..4 dropped), got %d", snap[0].Time)
+	}
+	if snap[len(snap)-1].Time != 305 {
+		t.Fatalf("expected newest candle Time==305, got %d", snap[len(snap)-1].Time)
+	}
+	// ordering must be strictly increasing
+	for i := 1; i < len(snap); i++ {
+		if snap[i].Time <= snap[i-1].Time {
+			t.Fatalf("snapshot not strictly increasing at %d: %d <= %d", i, snap[i].Time, snap[i-1].Time)
+		}
+	}
+}
