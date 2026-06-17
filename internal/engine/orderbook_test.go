@@ -24,7 +24,7 @@ func TestRestingLimitNoMatch(t *testing.T) {
 
 func TestLimitCrossMatchesAtMakerPrice(t *testing.T) {
 	b := NewOrderBook()
-	b.Submit(mkLimit(1, Sell, 10010, 100)) // resting ask (maker)
+	b.Submit(mkLimit(1, Sell, 10010, 100))          // resting ask (maker)
 	trades := b.Submit(mkLimit(2, Buy, 10020, 100)) // aggressive buy (taker)
 	if len(trades) != 1 {
 		t.Fatalf("expected 1 trade, got %d", len(trades))
@@ -130,7 +130,7 @@ func TestPricePriorityBuyHitsLowestAsk(t *testing.T) {
 
 func TestSellLimitCrossesBid(t *testing.T) {
 	b := NewOrderBook()
-	b.Submit(mkLimit(1, Buy, 10010, 100))           // resting bid (maker)
+	b.Submit(mkLimit(1, Buy, 10010, 100))            // resting bid (maker)
 	trades := b.Submit(mkLimit(2, Sell, 10000, 100)) // aggressive sell (taker)
 	if len(trades) != 1 {
 		t.Fatalf("expected 1 trade, got %d", len(trades))
