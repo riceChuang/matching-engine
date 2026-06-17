@@ -44,22 +44,24 @@ const bookDepth = 10
 
 // Engine owns the order book and aggregators; only its Run goroutine mutates them.
 type Engine struct {
-	book   *OrderBook
-	sec    *kline.Aggregator
-	min    *kline.Aggregator
-	in     chan *Order
-	out    chan Event
-	nextID uint64
+	book    *OrderBook
+	sec     *kline.Aggregator
+	min     *kline.Aggregator
+	in      chan *Order
+	out     chan Event
+	snapReq chan chan Event
+	nextID  uint64
 }
 
 // NewEngine creates an engine with the given channel buffer sizes.
 func NewEngine(bufferSize int) *Engine {
 	return &Engine{
-		book: NewOrderBook(),
-		sec:  kline.NewAggregator(1),
-		min:  kline.NewAggregator(60),
-		in:   make(chan *Order, bufferSize),
-		out:  make(chan Event, bufferSize),
+		book:    NewOrderBook(),
+		sec:     kline.NewAggregator(1),
+		min:     kline.NewAggregator(60),
+		in:      make(chan *Order, bufferSize),
+		out:     make(chan Event, bufferSize),
+		snapReq: make(chan chan Event),
 	}
 }
 
@@ -75,21 +77,51 @@ func (e *Engine) Events() <-chan Event {
 
 // Run is the single goroutine that owns all mutable state. Blocking.
 func (e *Engine) Run() {
-	for o := range e.in {
-		e.nextID++
-		o.ID = e.nextID
-		o.CreatedAt = time.Now().UnixNano()
-
-		trades := e.book.Submit(o)
-		for _, tr := range trades {
-			e.emit(Event{Type: "trade", Data: TradeData{
-				Price: tr.Price, Quantity: tr.Quantity, TS: tr.Timestamp, TakerSide: tr.TakerSide,
-			}})
-			e.foldCandle(e.sec, "1s", tr)
-			e.foldCandle(e.min, "1m", tr)
+	for {
+		select {
+		case o, ok := <-e.in:
+			if !ok {
+				return
+			}
+			e.process(o)
+		case reply := <-e.snapReq:
+			bids, asks := e.book.Snapshot(bookDepth)
+			reply <- Event{Type: "snapshot", Data: SnapshotData{
+				Book:      BookData{Bids: bids, Asks: asks},
+				Candles1s: e.sec.Snapshot(),
+				Candles1m: e.min.Snapshot(),
+			}}
 		}
-		bids, asks := e.book.Snapshot(bookDepth)
-		e.emit(Event{Type: "book", Data: BookData{Bids: bids, Asks: asks}})
+	}
+}
+
+// process matches one order and emits events.
+func (e *Engine) process(o *Order) {
+	e.nextID++
+	o.ID = e.nextID
+	o.CreatedAt = time.Now().UnixNano()
+
+	trades := e.book.Submit(o)
+	for _, tr := range trades {
+		e.emit(Event{Type: "trade", Data: TradeData{
+			Price: tr.Price, Quantity: tr.Quantity, TS: tr.Timestamp, TakerSide: tr.TakerSide,
+		}})
+		e.foldCandle(e.sec, "1s", tr)
+		e.foldCandle(e.min, "1m", tr)
+	}
+	bids, asks := e.book.Snapshot(bookDepth)
+	e.emit(Event{Type: "book", Data: BookData{Bids: bids, Asks: asks}})
+}
+
+// SnapshotEvent asks the engine goroutine for a full initial snapshot
+// (current book + candle history for both intervals).
+func (e *Engine) SnapshotEvent() (Event, bool) {
+	reply := make(chan Event, 1)
+	select {
+	case e.snapReq <- reply:
+		return <-reply, true
+	case <-time.After(time.Second):
+		return Event{}, false
 	}
 }
 
