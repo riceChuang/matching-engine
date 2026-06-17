@@ -539,6 +539,9 @@ Aggregates trades into OHLCV candles for a given interval (1s, 1m). Build TDD-fi
     folds a trade in. If the trade opens a new bucket, the previous bucket is
     returned as `closed` (non-nil); `current` is always the up-to-date candle.
   - `func (a *Aggregator) Current() (Candle, bool)` — current candle if any.
+  - `func (a *Aggregator) Snapshot() []Candle` — recent closed candles
+    (capped at maxHistory) plus the in-progress one, oldest first. Used to
+    seed a newly connected client with chart history.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -596,6 +599,27 @@ func TestMinuteInterval(t *testing.T) {
 		t.Fatalf("expected bucket time 120, got %d", cur.Time)
 	}
 }
+
+func TestSnapshotReturnsHistoryPlusCurrent(t *testing.T) {
+	a := NewAggregator(1)
+	a.Add(5*sec, 10000, 100) // candle @5
+	a.Add(6*sec, 10100, 100) // closes @5, opens @6
+	a.Add(7*sec, 10200, 100) // closes @6, opens @7 (current)
+	snap := a.Snapshot()
+	if len(snap) != 3 {
+		t.Fatalf("expected 3 candles (2 closed + current), got %d", len(snap))
+	}
+	if snap[0].Time != 5 || snap[1].Time != 6 || snap[2].Time != 7 {
+		t.Fatalf("expected ordered times 5,6,7, got %d,%d,%d", snap[0].Time, snap[1].Time, snap[2].Time)
+	}
+}
+
+func TestSnapshotEmptyBeforeAnyTrade(t *testing.T) {
+	a := NewAggregator(1)
+	if snap := a.Snapshot(); len(snap) != 0 {
+		t.Fatalf("expected empty snapshot, got %d", len(snap))
+	}
+}
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -618,11 +642,15 @@ type Candle struct {
 	Volume int64
 }
 
-// Aggregator folds trades into fixed-width candles.
+// maxHistory caps how many closed candles are retained for client seeding.
+const maxHistory = 300
+
+// Aggregator folds trades into fixed-width candles and keeps recent history.
 type Aggregator struct {
 	intervalSec int64
 	cur         Candle
 	have        bool
+	history     []Candle // closed candles, oldest first, capped at maxHistory
 }
 
 // NewAggregator creates an aggregator for the given interval in seconds.
@@ -647,6 +675,10 @@ func (a *Aggregator) Add(tsNano, price, qty int64) (closed *Candle, current Cand
 	}
 	if bucket != a.cur.Time {
 		prev := a.cur
+		a.history = append(a.history, prev)
+		if len(a.history) > maxHistory {
+			a.history = a.history[len(a.history)-maxHistory:]
+		}
 		a.cur = Candle{Time: bucket, Open: price, High: price, Low: price, Close: price, Volume: qty}
 		return &prev, a.cur
 	}
@@ -664,6 +696,18 @@ func (a *Aggregator) Add(tsNano, price, qty int64) (closed *Candle, current Cand
 // Current returns the in-progress candle, if any.
 func (a *Aggregator) Current() (Candle, bool) {
 	return a.cur, a.have
+}
+
+// Snapshot returns recent closed candles plus the in-progress one, oldest
+// first. Empty if no trade has been folded yet.
+func (a *Aggregator) Snapshot() []Candle {
+	if !a.have {
+		return nil
+	}
+	out := make([]Candle, 0, len(a.history)+1)
+	out = append(out, a.history...)
+	out = append(out, a.cur)
+	return out
 }
 ```
 
@@ -698,6 +742,7 @@ channel. Assigns order IDs and timestamps, runs matching, and emits events.
   - `type BookData struct { Bids [][2]int64 `json:"bids"`; Asks [][2]int64 `json:"asks"` }`
   - `type TradeData struct { Price int64 `json:"price"`; Quantity int64 `json:"quantity"`; TS int64 `json:"ts"`; TakerSide Side `json:"taker_side"` }`
   - `type CandleData struct { Interval string `json:"interval"`; Candle kline.Candle `json:"candle"` }`
+  - `type SnapshotData struct { Book BookData `json:"book"`; Candles1s []kline.Candle `json:"candles_1s"`; Candles1m []kline.Candle `json:"candles_1m"` }` — initial-connect payload (event type `"snapshot"`).
   - `type Engine struct{ ... }`
   - `func NewEngine(bufferSize int) *Engine`
   - `func (e *Engine) Submit(o *Order)` — non-blocking-ish enqueue (channel send).
@@ -784,6 +829,14 @@ type TradeData struct {
 type CandleData struct {
 	Interval string       `json:"interval"`
 	Candle   kline.Candle `json:"candle"`
+}
+
+// SnapshotData is the initial payload sent to a newly connected client:
+// the current book plus recent candle history for both intervals.
+type SnapshotData struct {
+	Book      BookData       `json:"book"`
+	Candles1s []kline.Candle `json:"candles_1s"`
+	Candles1m []kline.Candle `json:"candles_1m"`
 }
 
 const bookDepth = 10
@@ -1005,14 +1058,21 @@ func ServeWS(h *Hub, eng *engine.Engine) http.HandlerFunc {
 		h.Register(cn)
 		defer h.Unregister(cn)
 
-		// initial snapshot so the page has data immediately
+		ctx := r.Context()
+
+		// initial snapshot written directly (before the pump loop) so the page
+		// has book + candle history immediately, without competing for the
+		// bounded send queue.
 		if snap, ok := eng.SnapshotEvent(); ok {
 			if b, err := json.Marshal(wsMessage{Type: snap.Type, Data: snap.Data}); err == nil {
-				cn.send <- b
+				wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := c.Write(wctx, websocket.MessageText, b)
+				cancel()
+				if err != nil {
+					return
+				}
 			}
 		}
-
-		ctx := r.Context()
 		for {
 			select {
 			case msg, ok := <-cn.send:
@@ -1055,7 +1115,11 @@ func (e *Engine) Run() {
 			e.process(o)
 		case reply := <-e.snapReq:
 			bids, asks := e.book.Snapshot(bookDepth)
-			reply <- Event{Type: "book", Data: BookData{Bids: bids, Asks: asks}}
+			reply <- Event{Type: "snapshot", Data: SnapshotData{
+				Book:      BookData{Bids: bids, Asks: asks},
+				Candles1s: e.sec.Snapshot(),
+				Candles1m: e.min.Snapshot(),
+			}}
 		}
 	}
 }
@@ -1078,7 +1142,8 @@ func (e *Engine) process(o *Order) {
 	e.emit(Event{Type: "book", Data: BookData{Bids: bids, Asks: asks}})
 }
 
-// SnapshotEvent asks the engine goroutine for a current book snapshot.
+// SnapshotEvent asks the engine goroutine for a full initial snapshot
+// (current book + candle history for both intervals).
 func (e *Engine) SnapshotEvent() (Event, bool) {
 	reply := make(chan Event, 1)
 	select {
@@ -1536,7 +1601,15 @@ function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.type === "book") {
+    if (msg.type === "snapshot") {
+      // initial connect: seed both interval stores from history, then redraw
+      candles["1s"].clear();
+      candles["1m"].clear();
+      (msg.data.candles_1s || []).forEach((c) => applyCandle("1s", c));
+      (msg.data.candles_1m || []).forEach((c) => applyCandle("1m", c));
+      renderBook(msg.data.book);
+      redraw();
+    } else if (msg.type === "book") {
       renderBook(msg.data);
     } else if (msg.type === "trade") {
       document.getElementById("last-price").textContent = toPrice(msg.data.price);
