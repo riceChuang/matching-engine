@@ -2,12 +2,12 @@ package kline
 
 // Candle is an OHLCV bar. Time is the bucket start in unix seconds.
 type Candle struct {
-	Time   int64
-	Open   int64
-	High   int64
-	Low    int64
-	Close  int64
-	Volume int64
+	Time   int64 `json:"time"`
+	Open   int64 `json:"open"`
+	High   int64 `json:"high"`
+	Low    int64 `json:"low"`
+	Close  int64 `json:"close"`
+	Volume int64 `json:"volume"`
 }
 
 // maxHistory caps how many closed candles are retained for client seeding.
