@@ -1,0 +1,13 @@
+# Go
+*.exe
+*.test
+*.out
+/matching-engine
+bin/
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
